@@ -1,0 +1,144 @@
+# Dockerfile for Equine Oracle Edge Deployment
+# Multi-stage build for optimized image size
+# Supports both CPU and GPU execution
+
+# ============================================================================
+# Stage 1: Builder
+# ============================================================================
+FROM python:3.11-slim as builder
+
+WORKDIR /build
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    git \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements
+COPY requirements.txt edge/requirements.txt ./
+
+# Install Python dependencies
+RUN pip install --no-cache-dir --user -r requirements.txt && \
+    pip install --no-cache-dir --user -r edge/requirements.txt
+
+# ============================================================================
+# Stage 2: Runtime (CPU)
+# ============================================================================
+FROM python:3.11-slim as runtime-cpu
+
+WORKDIR /app
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    sqlite3 \
+    libsqlite3-dev \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Python dependencies from builder
+COPY --from=builder /root/.local /root/.local
+
+# Set environment variables
+ENV PATH=/root/.local/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    ONNXRUNTIME_EXECUTION_PROVIDERS=CPUExecutionProvider
+
+# Copy application code
+COPY . .
+
+# Create necessary directories
+RUN mkdir -p /app/models/quantized \
+    && mkdir -p /app/data \
+    && mkdir -p /app/backups \
+    && mkdir -p /app/logs
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Expose ports
+EXPOSE 8000 3000
+
+# Default command
+CMD ["npm", "start"]
+
+# ============================================================================
+# Stage 3: Runtime (GPU)
+# ============================================================================
+FROM nvidia/cuda:12.2.0-runtime-ubuntu22.04 as runtime-gpu
+
+WORKDIR /app
+
+# Install Python and runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-dev \
+    python3-pip \
+    sqlite3 \
+    libsqlite3-dev \
+    ca-certificates \
+    curl \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Python dependencies from builder
+COPY --from=builder /root/.local /root/.local
+
+# Set environment variables
+ENV PATH=/root/.local/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    ONNXRUNTIME_EXECUTION_PROVIDERS=CUDAExecutionProvider,CPUExecutionProvider \
+    CUDA_VISIBLE_DEVICES=0
+
+# Copy application code
+COPY . .
+
+# Create necessary directories
+RUN mkdir -p /app/models/quantized \
+    && mkdir -p /app/data \
+    && mkdir -p /app/backups \
+    && mkdir -p /app/logs
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# Expose ports
+EXPOSE 8000 3000
+
+# Default command
+CMD ["npm", "start"]
+
+# ============================================================================
+# Stage 4: Development
+# ============================================================================
+FROM runtime-cpu as development
+
+# Install development tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    vim \
+    git \
+    make \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install dev dependencies
+RUN npm install -g nodemon ts-node
+
+# Mount volumes for development
+VOLUME ["/app", "/app/models", "/app/data", "/app/backups"]
+
+# Development command
+CMD ["npm", "run", "dev"]
+
+# ============================================================================
+# Final Image Selection
+# ============================================================================
+# Use: docker build --target runtime-cpu -t equine-oracle:latest .
+# Or:  docker build --target runtime-gpu -t equine-oracle:gpu .
+# Or:  docker build --target development -t equine-oracle:dev .

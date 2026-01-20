@@ -1,0 +1,226 @@
+version: '3.8'
+
+services:
+  # =========================================================================
+  # Equine Oracle Edge Service (CPU)
+  # =========================================================================
+  equine-oracle-cpu:
+    build:
+      context: .
+      dockerfile: Dockerfile.edge
+      target: runtime-cpu
+    container_name: equine-oracle-edge
+    image: equine-oracle:latest
+    
+    ports:
+      - "8000:8000"  # API
+      - "3000:3000"  # Frontend
+    
+    environment:
+      - NODE_ENV=production
+      - ONNXRUNTIME_EXECUTION_PROVIDERS=CPUExecutionProvider
+      - DATABASE_PATH=/app/data/equine_oracle.db
+      - BACKUP_DIR=/app/backups
+      - MODEL_DIR=/app/models/quantized
+      - LOG_LEVEL=info
+    
+    volumes:
+      - ./data:/app/data
+      - ./models/quantized:/app/models/quantized:ro
+      - ./backups:/app/backups
+      - ./logs:/app/logs
+    
+    restart: unless-stopped
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    
+    networks:
+      - equine-oracle-network
+    
+    # Resource limits for edge devices
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+        reservations:
+          cpus: '1'
+          memory: 512M
+
+  # =========================================================================
+  # Equine Oracle Edge Service (GPU)
+  # =========================================================================
+  equine-oracle-gpu:
+    build:
+      context: .
+      dockerfile: Dockerfile.edge
+      target: runtime-gpu
+    container_name: equine-oracle-edge-gpu
+    image: equine-oracle:gpu
+    
+    ports:
+      - "8000:8000"
+      - "3000:3000"
+    
+    environment:
+      - NODE_ENV=production
+      - ONNXRUNTIME_EXECUTION_PROVIDERS=CUDAExecutionProvider,CPUExecutionProvider
+      - CUDA_VISIBLE_DEVICES=0
+      - DATABASE_PATH=/app/data/equine_oracle.db
+      - BACKUP_DIR=/app/backups
+      - MODEL_DIR=/app/models/quantized
+      - LOG_LEVEL=info
+    
+    volumes:
+      - ./data:/app/data
+      - ./models/quantized:/app/models/quantized:ro
+      - ./backups:/app/backups
+      - ./logs:/app/logs
+    
+    restart: unless-stopped
+    
+    # GPU support
+    runtime: nvidia
+    
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [compute, utility]
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+    
+    networks:
+      - equine-oracle-network
+    
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 4G
+        reservations:
+          cpus: '2'
+          memory: 2G
+
+  # =========================================================================
+  # Monitoring Service (Optional)
+  # =========================================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: equine-oracle-prometheus
+    
+    ports:
+      - "9090:9090"
+    
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    
+    restart: unless-stopped
+    
+    networks:
+      - equine-oracle-network
+    
+    depends_on:
+      - equine-oracle-cpu
+
+  # =========================================================================
+  # Log Aggregation (Optional)
+  # =========================================================================
+  loki:
+    image: grafana/loki:latest
+    container_name: equine-oracle-loki
+    
+    ports:
+      - "3100:3100"
+    
+    volumes:
+      - ./monitoring/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki-data:/loki
+    
+    command: -config.file=/etc/loki/local-config.yaml
+    
+    restart: unless-stopped
+    
+    networks:
+      - equine-oracle-network
+
+  # =========================================================================
+  # Visualization (Optional)
+  # =========================================================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: equine-oracle-grafana
+    
+    ports:
+      - "3001:3000"
+    
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    
+    restart: unless-stopped
+    
+    networks:
+      - equine-oracle-network
+    
+    depends_on:
+      - prometheus
+      - loki
+
+networks:
+  equine-oracle-network:
+    driver: bridge
+
+volumes:
+  prometheus-data:
+  loki-data:
+  grafana-data:
+
+# ============================================================================
+# Usage:
+# ============================================================================
+# CPU Only:
+#   docker-compose -f docker-compose.edge.yml up equine-oracle-cpu
+#
+# GPU Enabled:
+#   docker-compose -f docker-compose.edge.yml up equine-oracle-gpu
+#
+# With Monitoring:
+#   docker-compose -f docker-compose.edge.yml up
+#
+# Build Images:
+#   docker-compose -f docker-compose.edge.yml build
+#
+# Stop Services:
+#   docker-compose -f docker-compose.edge.yml down
+#
+# View Logs:
+#   docker-compose -f docker-compose.edge.yml logs -f equine-oracle-cpu
+#
+# Access Services:
+#   API:     http://localhost:8000
+#   Frontend: http://localhost:3000
+#   Prometheus: http://localhost:9090
+#   Grafana: http://localhost:3001 (admin/admin)
